@@ -6,7 +6,7 @@ export const ACT_PRESENCE_RANGES = {
   livingRoom: [0.0, 0.46] as const,
   dinCabinet: [0.26, 0.66] as const,
   mimiPanel: [0.46, 0.82] as const,
-  xrayLeak: [0.62, 0.96] as const,
+  xrayLeak: [0.70, 0.87] as const,
   wls4Podium: [0.70, 0.86] as const,
   act6ProxyMin: 0.84,
 } as const;

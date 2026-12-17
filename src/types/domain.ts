@@ -89,6 +89,7 @@ export interface WorldStoreState {
   dimmerLevel: number;
   inspectMode: boolean;
   cm9ExplodeMode: Cm9ExplodeMode;
+  cm9AutoOpen: boolean;
   activeAct: ActId;
   highlightedLayer: LivingRoomLayerId | null;
   selectedHardware: HardwareId;
