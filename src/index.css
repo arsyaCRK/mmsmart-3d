@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: 'Manrope Variable', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter Variable', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --mm-bg-void: #070A0F;
+  --mm-bg-surface: #101620;
+  --mm-glass-bg: rgba(10, 15, 23, 0.80);
+  --mm-glass-bg-strong: rgba(8, 12, 19, 0.90);
+  --mm-glass-border: rgba(255, 255, 255, 0.11);
+  --mm-glass-border-warm: rgba(245, 199, 122, 0.32);
+  --mm-text-primary: #F4F7FB;
+  --mm-text-secondary: #B8C5D6;
+  --mm-text-muted: #8FA3BC;
+  --mm-warm-500: #FFB86B;
+  --mm-warm-400: #F5C77A;
+  --mm-cyan-400: #38BDF8;
+  --mm-emerald-400: #34D399;
+  --mm-alarm-500: #EF4444;
+  --mm-alarm-text: #F87171;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--mm-bg-void);
+  color: var(--mm-text-primary);
+  font-family: var(--font-sans);
+}
+
+body {
+  margin: 0;
+  background-color: var(--mm-bg-void);
+  color: var(--mm-text-primary);
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+section[id] {
+  scroll-margin-top: 72px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--mm-warm-400);
+  outline-offset: 2px;
+}
+
+.mm-glass {
+  background: var(--mm-glass-bg);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid var(--mm-glass-border);
+}
+
+.mm-glass-strong {
+  background: var(--mm-glass-bg-strong);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid var(--mm-glass-border);
+}
+
+.mm-scrim-left {
+  background: linear-gradient(
+    90deg,
+    rgba(7, 10, 15, 0.58) 0%,
+    rgba(7, 10, 15, 0.28) 28%,
+    transparent 46%
+  );
+}
+
+.mm-scrim-right {
+  background: linear-gradient(
+    270deg,
+    rgba(7, 10, 15, 0.58) 0%,
+    rgba(7, 10, 15, 0.28) 28%,
+    transparent 46%
+  );
+}
+
+.font-tabular {
+  font-variant-numeric: tabular-nums;
+}
