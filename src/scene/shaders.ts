@@ -305,33 +305,54 @@ export function createWaterMaterial(): THREE.ShaderMaterial {
         float invNdotV = 1.0 - clamp(dot(n, V), 0.0, 1.0);
         float fresnel = invNdotV * invNdotV * invNdotV;
 
-        vec3 deepWater = vec3(0.022, 0.036, 0.058);
-        vec3 skyRefl = mix(uSkyColor * 0.75, uSkyColor * 1.35, fresnel);
+        // Detect morning vs evening/night from linear uSkyColor luminance
+        float skyLuma = dot(uSkyColor, vec3(0.2126, 0.7152, 0.0722));
+        float dayMix = smoothstep(0.022, 0.045, skyLuma);
+
+        // 5-star illuminated architectural basin (evening sapphire-teal -> morning azure)
+        vec3 deepWater = mix(vec3(0.067, 0.282, 0.400), vec3(0.106, 0.427, 0.580), dayMix);
+        vec3 litBasin = mix(vec3(0.118, 0.420, 0.541), vec3(0.227, 0.608, 0.753), dayMix);
+
+        // Subtle underwater LED cove glow + animated caustics
+        float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+        float coveLed = smoothstep(0.24, 0.02, edgeDist) * (0.48 + 0.22 * uWarmIntensity);
+        float causticA = 0.5 + 0.5 * sin(p.x * 3.1 + p.y * 2.4 + t * 1.4);
+        float causticB = 0.5 + 0.5 * cos(p.x * 2.3 - p.y * 3.7 - t * 1.15);
+        float caustics = pow(max(causticA * causticB, 1e-4), 1.6);
+
+        vec3 basinCol = mix(deepWater, litBasin, clamp(0.32 + caustics * 0.48 + coveLed * 0.55, 0.0, 1.0));
+        vec3 skySrgb = pow(max(uSkyColor, vec3(0.0)), vec3(0.4545));
+        vec3 skyRefl = mix(litBasin * 0.95, max(skySrgb * 1.15, litBasin), fresnel);
 
         // Shimmering architectural reflections near villa edge (vUv.y near 0..0.6)
         float houseProximity = smoothstep(1.0, 0.08, vUv.y);
         float windowCols = 0.5 + 0.5 * sin(vUv.x * 16.0 + wave * 1.3);
         float wCrest = clamp(0.5 + 0.5 * wave, 0.0, 1.0);
         float shimmer = pow(max(wCrest, 1e-4), 2.4);
-        vec3 warmReflection = uWarmColor * houseProximity * (0.28 + 0.72 * windowCols) * (0.45 + 0.85 * shimmer) * uWarmIntensity;
+        vec3 warmReflection = uWarmColor * houseProximity * (0.26 + 0.74 * windowCols) * (0.42 + 0.80 * shimmer) * uWarmIntensity;
 
-        // Concentric leak ripple ring when used in WLS4 wet-zone alarm mode
+        // Concentric leak ripple ring when used in WLS4 wet-zone alarm mode (alarmMix > 0.5)
         float alarmMix = clamp(uAlarmMix, 0.0, 1.0);
+        float puddleMode = smoothstep(0.45, 0.75, alarmMix);
         float radialDist = length(vUv - vec2(0.5));
         float concentric = 0.5 + 0.5 * sin(radialDist * 38.0 - uTime * 5.2);
         float ringMask = smoothstep(0.50, 0.05, radialDist);
         vec3 leakTint = mix(vec3(0.15, 0.62, 0.95), vec3(0.94, 0.27, 0.27), 0.55 + 0.45 * concentric);
 
-        vec3 col = mix(deepWater, skyRefl, 0.28 + 0.68 * fresnel) + warmReflection * 0.58;
-        col = mix(col, leakTint * (0.55 + 0.55 * concentric), alarmMix * 0.75);
+        vec3 col = mix(basinCol, skyRefl, 0.18 + 0.52 * fresnel) + warmReflection * 0.48;
+        // Urgent crimson reflection on infinity pool during leak alert (alarmMix ~ 0.24)
+        vec3 poolAlarmCol = mix(vec3(0.48, 0.14, 0.20), vec3(0.86, 0.25, 0.26), 0.35 + 0.65 * wCrest);
+        col = mix(col, poolAlarmCol, clamp(alarmMix * 2.1, 0.0, 0.62) * (1.0 - puddleMode));
+        // Concentric wet-zone leak rings on WLS4 tile podium (alarmMix = 1.0)
+        col = mix(col, leakTint * (0.55 + 0.55 * concentric), puddleMode * 0.82);
 
         // Crisp specular glint on wave crests
         float wc2 = wCrest * wCrest;
         float wc4 = wc2 * wc2;
-        float glint = (wc4 * wc4) * (0.22 + 0.45 * uWarmIntensity);
-        col += mix(uWarmColor, vec3(0.95, 0.98, 1.0), 0.45) * glint * 0.42;
+        float glint = (wc4 * wc4) * (0.24 + 0.46 * max(uWarmIntensity, dayMix));
+        col += mix(uWarmColor, vec3(0.90, 0.98, 1.0), 0.55) * glint * 0.45;
 
-        float baseAlpha = mix(0.92, ringMask * 0.85, alarmMix);
+        float baseAlpha = mix(0.94, ringMask * 0.85, puddleMode);
         gl_FragColor = vec4(col, baseAlpha);
       }
     `,
@@ -659,16 +680,18 @@ export function createXRayFresnelMaterial(): THREE.ShaderMaterial {
         // Subtle architectural blueprint horizontal scanline + elevation grid
         float scanPos = fract(uTime * 0.14) * 10.0 - 3.2;
         float scanDelta = (vWorldPos.y - scanPos) * 1.9;
-        float scanBand = exp(-(scanDelta * scanDelta)) * 0.45;
-        float gridY = smoothstep(0.95, 1.0, abs(sin(vWorldPos.y * 6.2831)));
-        float gridX = smoothstep(0.97, 1.0, abs(sin(vWorldPos.x * 3.1415)));
-        float blueprint = max(gridY, gridX) * 0.18;
+        float scanBand = exp(-(scanDelta * scanDelta)) * 0.34;
+        float gridY = smoothstep(0.955, 1.0, abs(sin(vWorldPos.y * 6.2831)));
+        float gridX = smoothstep(0.975, 1.0, abs(sin(vWorldPos.x * 3.1415)));
+        float blueprint = max(gridY, gridX) * 0.13;
 
         vec3 alarmCol = vec3(0.937, 0.267, 0.267); // #EF4444
-        vec3 baseCol = mix(uColor, alarmCol, clamp(uAlarmMix, 0.0, 1.0));
-        vec3 col = mix(baseCol * 0.65, baseCol * 1.35, fresnel + scanBand);
+        float alarmFactor = clamp(uAlarmMix, 0.0, 1.0);
+        float alarmDamp = mix(1.0, 0.76, alarmFactor);
+        vec3 baseCol = mix(uColor, alarmCol, alarmFactor);
+        vec3 col = mix(baseCol * 0.46, baseCol * 0.90, clamp(fresnel + scanBand, 0.0, 1.0)) * alarmDamp;
 
-        float alpha = clamp((0.06 + fresnel * 0.62 + scanBand * 0.25 + blueprint) * mixAmt, 0.0, 0.88);
+        float alpha = clamp((0.032 + fresnel * 0.38 + scanBand * 0.16 + blueprint) * mixAmt * alarmDamp, 0.0, 0.55);
         gl_FragColor = vec4(col, alpha);
       }
     `,

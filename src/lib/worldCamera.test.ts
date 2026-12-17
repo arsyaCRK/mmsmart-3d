@@ -89,6 +89,34 @@ describe('worldCamera', () => {
     }
   });
 
+  it('aligns calibrated act stops to real Blender villa/hardware coordinates and keeps Act 3->4 outside facade', () => {
+    const expectVec3Close = (actual: Vec3Tuple, expected: Vec3Tuple, digits = 2) => {
+      expect(actual[0]).toBeCloseTo(expected[0], digits);
+      expect(actual[1]).toBeCloseTo(expected[1], digits);
+      expect(actual[2]).toBeCloseTo(expected[2], digits);
+    };
+
+    const act1 = evaluateCamera(0.0, 1.6);
+    const act2 = evaluateCamera(0.27, 1.6);
+    const act3 = evaluateCamera(0.46, 1.6);
+    const wp34 = evaluateCamera(0.55, 1.6);
+    const act4 = evaluateCamera(0.64, 1.6);
+    const act5 = evaluateCamera(0.79, 1.6);
+    const act6 = evaluateCamera(0.94, 1.6);
+
+    expectVec3Close(act1.position, [11.2, 4.4, 15.6]);
+    expectVec3Close(act2.position, [-1.2, 1.95, 5.2]);
+    // Act 3 aligned directly in front of DIN_ORIGIN = (4.50, -1.30, 1.80)
+    expectVec3Close(act3.position, [4.5, -1.25, 5.95]);
+    // Act 3 -> Act 4 waypoint clears the front facade at Z >= 6.0 before descending/entering
+    expect(wp34.position[2]).toBeGreaterThanOrEqual(6.0);
+    // Act 4 aligned directly in front of MiMiPanel_Mount = (4.05, 1.80, 0.16)
+    expectVec3Close(act4.position, [4.05, 1.8, 3.45]);
+    expect(act4.framingOffsetX).toBeGreaterThanOrEqual(0.6);
+    expectVec3Close(act5.position, [-6.5, 6.2, 13.8]);
+    expectVec3Close(act6.position, [-10.5, 7.6, 15.0]);
+  });
+
   it('returns the matching act camera pivot for all 6 acts', () => {
     for (const act of ACTS_META) {
       expect(getActCameraPivot(act.id)).toEqual(act.pivot);

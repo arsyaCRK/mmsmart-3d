@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { useWorldState, worldStore } from '../../state/worldStore';
@@ -9,7 +10,7 @@ interface HeaderProps {
   webglSupported: boolean;
 }
 
-export function Header({ reducedMotion, webglSupported }: HeaderProps) {
+export const Header = memo(function Header({ reducedMotion, webglSupported }: HeaderProps) {
   const { lang, setLang, t } = useLanguage();
   const inspectMode = useWorldState((s) => s.inspectMode);
 
@@ -51,7 +52,7 @@ export function Header({ reducedMotion, webglSupported }: HeaderProps) {
 
   return (
     <>
-      <header className="fixed inset-x-0 top-0 z-30 h-[56px] lg:h-[64px] mm-glass-strong border-x-0 border-t-0 pointer-events-auto">
+      <header className="fixed inset-x-0 top-0 z-30 h-[56px] lg:h-[64px] bg-[rgba(10,14,22,0.86)] border-b border-white/10 pointer-events-auto">
         <div className="mx-auto flex h-full w-full max-w-[1440px] items-center justify-between gap-1.5 sm:gap-2 px-3 sm:px-5 lg:px-6">
           <a
             href="#act-1"
@@ -142,9 +143,9 @@ export function Header({ reducedMotion, webglSupported }: HeaderProps) {
       </header>
 
       {/* Mobile & Tablet (< 1024px) docked Scenario Bar right under 56px header */}
-      <div className="fixed inset-x-0 top-[56px] z-25 flex h-[40px] items-center mm-glass-strong border-x-0 border-t-0 px-3 lg:hidden pointer-events-auto">
+      <div className="fixed inset-x-0 top-[56px] z-25 flex h-[40px] items-center bg-[rgba(10,14,22,0.86)] border-b border-white/10 px-3 lg:hidden pointer-events-auto">
         <ScenarioBar variant="compact" className="w-full" />
       </div>
     </>
   );
-}
+});

@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { evaluateCamera, getActCameraPivot } from '../lib/worldCamera';
 import { useWorldState, worldStore } from '../state/worldStore';
-import type { Lang, ScenarioId } from '../types/domain';
+import type { Lang, ScenarioId, Vec3Tuple } from '../types/domain';
 import { DinCabinetAct } from './acts/DinCabinetAct';
 import { LivingRoomAct } from './acts/LivingRoomAct';
 import { MiMiPanelAct } from './acts/MiMiPanelAct';
 import { VillaCutawayAct } from './acts/VillaCutawayAct';
 import { XRayLeakAct } from './acts/XRayLeakAct';
+import { areAllGlbsLoaded, getLoadedGlbCount } from './glbLoader';
 import { OrbitInspectRig } from './OrbitInspectRig';
 import { SafeCanvas } from './SafeCanvas';
 import { ShaderPrecompiler } from './ShaderPrecompiler';
@@ -23,10 +24,20 @@ export interface WorldCanvasProps {
   leakBadgeRef?: MutableRefObject<HTMLDivElement | null>;
 }
 
+interface QaCameraSnapshot {
+  position: Vec3Tuple;
+  fov: number;
+}
+
 interface MmSmartQaBridge {
   getDrawCalls: () => number;
+  getProgress: () => number;
   getScrollProgress: () => number;
+  getCamera: () => QaCameraSnapshot;
   getCameraFov: () => number;
+  isReady: () => boolean;
+  areGlbsLoaded: () => boolean;
+  getLoadedGlbCount: () => number;
   setScenario: (id: ScenarioId) => void;
   setInspectMode: (enabled: boolean) => void;
 }
@@ -47,8 +58,8 @@ function CameraRig({ scrollProgressRef, reducedMotion, isMobile }: CameraRigProp
   const { camera, size, pointer } = useThree();
 
   const smoothedProgressRef = useRef<number>(scrollProgressRef.current);
-  const currentPosRef = useRef<THREE.Vector3>(new THREE.Vector3(10.2, 4.6, 15.8));
-  const currentLookRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 2.0, 0.2));
+  const currentPosRef = useRef<THREE.Vector3>(new THREE.Vector3(11.2, 4.4, 15.6));
+  const currentLookRef = useRef<THREE.Vector3>(new THREE.Vector3(0.2, 1.8, 0.8));
   const parallaxXRef = useRef(0);
   const parallaxYRef = useRef(0);
   const initializedRef = useRef(false);
@@ -82,7 +93,7 @@ function CameraRig({ scrollProgressRef, reducedMotion, isMobile }: CameraRigProp
       smoothedProgressRef.current = THREE.MathUtils.damp(
         smoothedProgressRef.current,
         rawProgress,
-        6.0,
+        13.0,
         dt,
       );
     }
@@ -102,8 +113,8 @@ function CameraRig({ scrollProgressRef, reducedMotion, isMobile }: CameraRigProp
       parallaxXRef.current = 0;
       parallaxYRef.current = 0;
     } else {
-      parallaxXRef.current = THREE.MathUtils.damp(parallaxXRef.current, desiredPx, 4.0, dt);
-      parallaxYRef.current = THREE.MathUtils.damp(parallaxYRef.current, desiredPy, 4.0, dt);
+      parallaxXRef.current = THREE.MathUtils.damp(parallaxXRef.current, desiredPx, 4.5, dt);
+      parallaxYRef.current = THREE.MathUtils.damp(parallaxYRef.current, desiredPy, 4.5, dt);
     }
 
     if (Math.abs(parallaxXRef.current) > 1e-4 || Math.abs(parallaxYRef.current) > 1e-4) {
@@ -119,7 +130,7 @@ function CameraRig({ scrollProgressRef, reducedMotion, isMobile }: CameraRigProp
       initializedRef.current = true;
     } else if (wasInspectingRef.current) {
       // Smooth return from OrbitControls back to scroll-driven spline (both position and orientation)
-      const alpha = 1 - Math.exp(-6.5 * dt);
+      const alpha = 1 - Math.exp(-8.5 * dt);
       currentPosRef.current.lerp(targetPos, alpha);
       currentLookRef.current.lerp(targetLook, alpha);
       if (
@@ -139,7 +150,7 @@ function CameraRig({ scrollProgressRef, reducedMotion, isMobile }: CameraRigProp
     if (camera instanceof THREE.PerspectiveCamera) {
       const nextFov = reducedMotion
         ? pose.fov
-        : THREE.MathUtils.damp(camera.fov, pose.fov, 7.0, dt);
+        : THREE.MathUtils.damp(camera.fov, pose.fov, 13.0, dt);
       if (Math.abs(camera.fov - nextFov) > 0.02) {
         camera.fov = nextFov;
         camera.updateProjectionMatrix();
@@ -153,14 +164,40 @@ function CameraRig({ scrollProgressRef, reducedMotion, isMobile }: CameraRigProp
   return null;
 }
 
+/**
+ * Isolated OrbitInspectRig subscription so WorldRoot and all 5 3D acts
+ * NEVER re-render when crossing act boundaries during scroll.
+ */
+function InspectRigBridge() {
+  const inspectMode = useWorldState((s) => s.inspectMode);
+  const [inspectTarget, setInspectTarget] = useState<Vec3Tuple>(() =>
+    getActCameraPivot(worldStore.getState().activeAct),
+  );
+
+  useEffect(() => {
+    if (!inspectMode) return;
+    setInspectTarget(getActCameraPivot(worldStore.getState().activeAct));
+  }, [inspectMode]);
+
+  return <OrbitInspectRig enabled={inspectMode} target={inspectTarget} />;
+}
+
 function QaBridge({ scrollProgressRef }: { scrollProgressRef: MutableRefObject<number> }) {
   const { gl, camera } = useThree();
 
   useEffect(() => {
     window.__MMSMART_QA__ = {
       getDrawCalls: () => gl.info.render.calls,
+      getProgress: () => scrollProgressRef.current,
       getScrollProgress: () => scrollProgressRef.current,
+      getCamera: () => ({
+        position: [camera.position.x, camera.position.y, camera.position.z],
+        fov: camera instanceof THREE.PerspectiveCamera ? camera.fov : 42,
+      }),
       getCameraFov: () => (camera instanceof THREE.PerspectiveCamera ? camera.fov : 42),
+      isReady: () => areAllGlbsLoaded(),
+      areGlbsLoaded: () => areAllGlbsLoaded(),
+      getLoadedGlbCount: () => getLoadedGlbCount(),
       setScenario: (id: ScenarioId) => worldStore.setScenario(id),
       setInspectMode: (enabled: boolean) => worldStore.setInspectMode(enabled),
     };
@@ -180,9 +217,6 @@ function WorldRoot({
   lang,
   leakBadgeRef,
 }: WorldCanvasProps) {
-  const inspectMode = useWorldState((s) => s.inspectMode);
-  const activeAct = useWorldState((s) => s.activeAct);
-
   // Single shared procedural PBR texture pack for the entire 6-act 3D world
   const textures = useMemo(() => createSceneTexturePack(isMobile), [isMobile]);
 
@@ -191,8 +225,6 @@ function WorldRoot({
       textures.dispose();
     };
   }, [textures]);
-
-  const inspectTarget = useMemo(() => getActCameraPivot(activeAct), [activeAct]);
 
   return (
     <>
@@ -205,7 +237,7 @@ function WorldRoot({
         reducedMotion={reducedMotion}
         isMobile={isMobile}
       />
-      <OrbitInspectRig enabled={inspectMode} target={inspectTarget} />
+      <InspectRigBridge />
 
       {/* 6-Act Architectural 3D World */}
       <VillaCutawayAct

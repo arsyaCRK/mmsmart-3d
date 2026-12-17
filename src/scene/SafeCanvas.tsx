@@ -76,13 +76,19 @@ function DemandScrollInvalidator({
       invalidate();
     };
 
+    const handleGlbLoaded = () => {
+      invalidate();
+    };
+
     window.addEventListener('scroll', handleScroll, { passive: true });
     window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('mmsmart:glb-loaded', handleGlbLoaded);
 
     return () => {
       unsubscribeStore();
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('mmsmart:glb-loaded', handleGlbLoaded);
     };
   }, [invalidate, reducedMotion, scrollProgressRef]);
 
@@ -120,22 +126,29 @@ export function SafeCanvas({
 
   return (
     <WebGLErrorBoundary fallback={<ArchitecturalFallbackSvg mode="fallback" />}>
-      <div className="fixed inset-0 z-0 h-full w-full bg-[#070A0F]">
+      <div className="fixed inset-0 z-0 h-full w-full bg-[#141E2C]">
         <Canvas
           aria-hidden="true"
           className="h-full w-full"
           shadows={!isMobile}
           dpr={dpr}
           frameloop={reducedMotion ? 'demand' : 'always'}
-          camera={{ position: [10.2, 4.6, 15.8], fov: 42, near: 0.15, far: 160 }}
+          camera={{ position: [11.2, 4.4, 15.6], fov: 42, near: 0.15, far: 160 }}
           gl={{
             antialias: !isMobile,
             powerPreference: 'high-performance',
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.08,
           }}
-          onCreated={({ gl }) => {
+          onCreated={({ gl, invalidate }) => {
             cleanupContextListenersRef.current?.();
+
+            // ACES filmic tone mapping + static shadow baking (no 60fps shadow pass on scroll)
+            gl.toneMapping = THREE.ACESFilmicToneMapping;
+            gl.toneMappingExposure = 1.08;
+            gl.shadowMap.autoUpdate = false;
+            gl.shadowMap.needsUpdate = true;
+
             const domElement = gl.domElement;
 
             const handleContextLost = (event: Event) => {
@@ -144,14 +157,23 @@ export function SafeCanvas({
             };
             const handleContextRestored = () => {
               setContextLost(false);
+              gl.shadowMap.autoUpdate = false;
+              gl.shadowMap.needsUpdate = true;
+              invalidate();
+            };
+            const handleGlbLoaded = () => {
+              gl.shadowMap.needsUpdate = true;
+              invalidate();
             };
 
             domElement.addEventListener('webglcontextlost', handleContextLost, false);
             domElement.addEventListener('webglcontextrestored', handleContextRestored, false);
+            window.addEventListener('mmsmart:glb-loaded', handleGlbLoaded);
 
             cleanupContextListenersRef.current = () => {
               domElement.removeEventListener('webglcontextlost', handleContextLost, false);
               domElement.removeEventListener('webglcontextrestored', handleContextRestored, false);
+              window.removeEventListener('mmsmart:glb-loaded', handleGlbLoaded);
             };
           }}
         >

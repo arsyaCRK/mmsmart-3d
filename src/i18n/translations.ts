@@ -111,7 +111,7 @@ const RU: TranslationSchema = {
     tabs: {
       leak: 'Защита WLS4',
       cases: 'Кейсы',
-      b2b: 'Дизайнерам и B2B',
+      b2b: 'Дизайнерам',
     },
     leakDescription:
       'Миниатюрный датчик WLS4 (Ø20 мм) монтируется заподлицо в плитку, защищён от влажной уборки и перекрывает моторизованный шаровой кран напрямую по шине CAN/i3 от резервного ИБП 24 В.',
@@ -312,7 +312,7 @@ const EN: TranslationSchema = {
     tabs: {
       leak: 'WLS4 Protection',
       cases: 'Projects',
-      b2b: 'Designers & B2B',
+      b2b: 'Design & B2B',
     },
     leakDescription:
       'The flush-mounted Ø20 mm WLS4 tile sensor ignores wet mopping and closes the motorized ball valve directly over CAN/i3 on 24V UPS backup.',

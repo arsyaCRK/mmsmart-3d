@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import { ACT_PRESENCE_RANGES } from '../../data/acts';
 import { SCENARIO_ORDER, SCENARIOS } from '../../data/scenarios';
 import { useWorldState, worldStore } from '../../state/worldStore';
 import type { Lang, ScenarioId } from '../../types/domain';
+import { disposeObject3D, loadDracoGlb } from '../glbLoader';
 import { PALETTE } from '../palette';
 import {
   MIMIPANEL_HIT_ZONES,
@@ -26,55 +26,43 @@ type HitResult =
   | { kind: 'dimmer'; level: number }
   | null;
 
-function createRoundedRectShape(w: number, h: number, r: number): THREE.Shape {
-  const x = -w / 2;
-  const y = -h / 2;
-  const shape = new THREE.Shape();
-  shape.moveTo(x + r, y);
-  shape.lineTo(x + w - r, y);
-  shape.quadraticCurveTo(x + w, y, x + w, y + r);
-  shape.lineTo(x + w, y + h - r);
-  shape.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  shape.lineTo(x + r, y + h);
-  shape.quadraticCurveTo(x, y + h, x, y + h - r);
-  shape.lineTo(x, y + r);
-  shape.quadraticCurveTo(x, y, x + r, y);
-  return shape;
+// Real Blender CAD mount position & strict Act 4 presence range (#62, #63)
+const MIMIPANEL_MOUNT: readonly [number, number, number] = [4.05, 1.8, 0.16];
+const ACT4_PRESENCE_RANGE: readonly [number, number] = [0.56, 0.72];
+
+// Exact Feature_Wall extents from mimipanel_suite.glb so surround panels join 100% flush
+const WALL_HALF_W = 0.958;
+const WALL_HALF_H = 0.66;
+const SURROUND_W = 8.4;
+const SURROUND_H = 5.4;
+const WALL_UV_SCALE_X = 1 / (WALL_HALF_W * 2);
+const WALL_UV_SCALE_Y = 1 / (WALL_HALF_H * 2);
+
+function makeWorldTiledWallPlane(
+  w: number,
+  h: number,
+  cx: number,
+  cy: number,
+): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(w, h);
+  const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const wx = pos.getX(i) + cx;
+    const wy = pos.getY(i) + cy;
+    uv.setXY(i, (wx + WALL_HALF_W) * WALL_UV_SCALE_X, (wy + WALL_HALF_H) * WALL_UV_SCALE_Y);
+  }
+  uv.needsUpdate = true;
+  geo.translate(cx, cy, 0);
+  return geo;
 }
 
-function createHaloMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    uniforms: {
-      uColor: { value: new THREE.Color(PALETTE.warm500) },
-      uIntensity: { value: 0.75 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uColor;
-      uniform float uIntensity;
-      varying vec2 vUv;
+const SWITCH_KEY_SCENARIOS: readonly ScenarioId[] = ['morning', 'evening', 'cinema', 'night'];
+const KEY_PRESS_DEPTH = 0.002; // 2mm tactile click travel
 
-      void main() {
-        vec2 p = (vUv - 0.5) * 2.0;
-        vec2 d = abs(p) - vec2(0.76, 0.72);
-        float dist = length(max(d, 0.0));
-        float glow = exp(-dist * 7.2) * smoothstep(1.0, 0.82, max(abs(p.x), abs(p.y)));
-        float alpha = clamp(glow * uIntensity * 0.55, 0.0, 0.72);
-        if (alpha < 0.004) discard;
-        gl_FragColor = vec4(uColor * (0.9 + glow * 0.45), alpha);
-      }
-    `,
-  });
-}
+const WARM_ACTIVE_COLOR = new THREE.Color(PALETTE.warm400);
+const STANDBY_LED_COLOR = new THREE.Color('#4E5A6C');
+const ALARM_RED_COLOR = new THREE.Color(PALETTE.alarm500);
 
 function hitTestMiMiPanel(u: number, v: number): HitResult {
   for (const id of SCENARIO_ORDER) {
@@ -93,224 +81,287 @@ function hitTestMiMiPanel(u: number, v: number): HitResult {
   return null;
 }
 
-const NO_RAYCAST = () => null;
+function isStandardMat(mat: THREE.Material): mat is THREE.MeshStandardMaterial {
+  return 'emissive' in mat && 'emissiveIntensity' in mat;
+}
+
+function parseSwitchKeyIndex(name: string): number {
+  if (!name.startsWith('Switch_Key_')) return -1;
+  const idx = Number.parseInt(name.slice('Switch_Key_'.length), 10);
+  return idx >= 0 && idx < 4 ? idx : -1;
+}
+
+interface SuiteRigRefs {
+  haloMat: THREE.MeshStandardMaterial | null;
+  switchKeys: Array<{ obj: THREE.Object3D; restZ: number } | null>;
+  switchLedMats: Array<THREE.MeshStandardMaterial | null>;
+}
 
 export function MiMiPanelAct({
   scrollProgressRef,
-  textures,
+  textures: _textures,
   reducedMotion,
   lang,
 }: MiMiPanelActProps) {
+  const { gl } = useThree();
   const rootRef = useRef<THREE.Group>(null);
-  const phoneGroupRef = useRef<THREE.Group>(null);
-  const switchRockersRef = useRef<THREE.InstancedMesh>(null);
-  const switchLedsRef = useRef<THREE.InstancedMesh>(null);
+  const backdropGroupRef = useRef<THREE.Group>(null);
   const wallLightRef = useRef<THREE.PointLight>(null);
+
+  const [suiteScene, setSuiteScene] = useState<THREE.Group | null>(null);
+  const [backdropMat, setBackdropMat] = useState<THREE.Material | null>(null);
+
+  // 4 flush architectural microcement surround panels (L, R, Top, Bottom) outside Feature_Wall
+  // with exact world-scale UVs matching Wall_Microcement_Warm — zero seam, zero floating slab!
+  const surroundGeoms = useMemo(() => {
+    const sideW = (SURROUND_W - WALL_HALF_W * 2) * 0.5;
+    const sideX = WALL_HALF_W + sideW * 0.5;
+    const topH = (SURROUND_H - WALL_HALF_H * 2) * 0.5;
+    const topY = WALL_HALF_H + topH * 0.5;
+
+    return {
+      left: makeWorldTiledWallPlane(sideW, WALL_HALF_H * 2, -sideX, 0),
+      right: makeWorldTiledWallPlane(sideW, WALL_HALF_H * 2, sideX, 0),
+      top: makeWorldTiledWallPlane(SURROUND_W, topH, 0, topY),
+      bottom: makeWorldTiledWallPlane(SURROUND_W, topH, 0, -topY),
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      surroundGeoms.left.dispose();
+      surroundGeoms.right.dispose();
+      surroundGeoms.top.dispose();
+      surroundGeoms.bottom.dispose();
+    };
+  }, [surroundGeoms]);
 
   const scenario = useWorldState((s) => s.scenario);
   const dimmerLevel = useWorldState((s) => s.dimmerLevel);
   const [rippleUv, setRippleUv] = useState<readonly [number, number] | null>(null);
   const rippleTimerRef = useRef<number | null>(null);
 
+  const rigRef = useRef<SuiteRigRefs>({
+    haloMat: null,
+    switchKeys: [null, null, null, null],
+    switchLedMats: [null, null, null, null],
+  });
+
+  // Tactile spring press state for Switch_Key_0..3
+  const keyPressRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const hoveredRef = useRef(false);
   const haloColorRef = useRef(new THREE.Color(PALETTE.warm500));
   const targetHaloColor = useMemo(() => new THREE.Color(), []);
   const ledColorTmp = useMemo(() => new THREE.Color(), []);
 
-  useActPresence(rootRef, scrollProgressRef, ACT_PRESENCE_RANGES.mimiPanel);
+  // Strict Act 4 presence culling [0.56, 0.72] so villa wall is visible in Acts 1/2/5/6
+  useActPresence(rootRef, scrollProgressRef, ACT4_PRESENCE_RANGE);
 
-  // Dynamic CanvasTextures (stable across textures/isMobile swaps; redrawn ONLY on discrete UI state changes)
+  // Live CanvasTextures (never redrawn per frame; only redrawn when state changes while in Act 4)
   const panelTex = useMemo(() => createMiMiPanelTexture(), []);
   const phoneTex = useMemo(() => createPhoneScreenTexture(), []);
 
+  const panelScreenMat = useMemo(
+    () => new THREE.MeshBasicMaterial({ map: panelTex.texture, toneMapped: false }),
+    [panelTex],
+  );
+  const phoneScreenMat = useMemo(
+    () => new THREE.MeshBasicMaterial({ map: phoneTex.texture, toneMapped: false }),
+    [phoneTex],
+  );
+
+  const panelDirtyRef = useRef(true);
+  const phoneDirtyRef = useRef(true);
+  const latestUiRef = useRef({ scenario, dimmerLevel, lang, rippleUv });
+
+  // Initial canvas paint so textures are ready immediately on first view
   useEffect(() => {
-    panelTex.update({
-      scenario,
-      dimmerLevel,
-      lang,
-      rippleUv,
-    });
-  }, [panelTex, scenario, dimmerLevel, lang, rippleUv]);
+    panelTex.update({ scenario, dimmerLevel, lang, rippleUv: null });
+    phoneTex.update({ scenario, dimmerLevel, lang });
+    panelDirtyRef.current = false;
+    phoneDirtyRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelTex, phoneTex]);
 
+  // Mark dirty on discrete state changes; actual redraw runs only when in Act 4
   useEffect(() => {
-    phoneTex.update({
-      scenario,
-      dimmerLevel,
-      lang,
-    });
-  }, [phoneTex, scenario, dimmerLevel, lang]);
-
-  // Stable procedural geometries (independent of textures/isMobile)
-  const geometries = useMemo(() => {
-    // 1. CNC Beveled Anodized Aluminum Frame for MiMiPanel (0.62 x 0.42 x 0.022)
-    const outerFrame = createRoundedRectShape(0.62, 0.42, 0.024);
-    const innerHole = new THREE.Path();
-    const hw = 0.568 / 2;
-    const hh = 0.374 / 2;
-    innerHole.moveTo(-hw, -hh);
-    innerHole.lineTo(hw, -hh);
-    innerHole.lineTo(hw, hh);
-    innerHole.lineTo(-hw, hh);
-    innerHole.closePath();
-    outerFrame.holes.push(innerHole);
-
-    const frameGeom = new THREE.ExtrudeGeometry(outerFrame, {
-      depth: 0.018,
-      bevelEnabled: true,
-      bevelThickness: 0.004,
-      bevelSize: 0.004,
-      bevelSegments: 3,
-    });
-    frameGeom.translate(0, 0, -0.006);
-
-    // 2. Phone unibody titanium frame (0.132 x 0.270 x 0.011)
-    const phoneShape = createRoundedRectShape(0.132, 0.27, 0.018);
-    const phoneBodyGeom = new THREE.ExtrudeGeometry(phoneShape, {
-      depth: 0.008,
-      bevelEnabled: true,
-      bevelThickness: 0.0022,
-      bevelSize: 0.0022,
-      bevelSegments: 3,
-    });
-    phoneBodyGeom.translate(0, 0, -0.004);
-
-    // 3. Designer switch rocker & LED slit geometries
-    const rockerGeom = new THREE.BoxGeometry(0.052, 0.052, 0.008);
-    const ledSlitGeom = new THREE.BoxGeometry(0.026, 0.0032, 0.003);
-
-    return {
-      frameGeom,
-      phoneBodyGeom,
-      rockerGeom,
-      ledSlitGeom,
-    };
-  }, []);
-
-  // Materials bound to shared SceneTexturePack (recreated cleanly when textures swap)
-  const materials = useMemo(() => {
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: '#2B313C',
-      map: textures.microcementMap,
-      bumpMap: textures.microcementBump,
-      bumpScale: 0.012,
-      roughness: 0.86,
-      metalness: 0.04,
-    });
-    const brassRevealMat = new THREE.MeshStandardMaterial({
-      color: '#9F8660',
-      metalness: 0.86,
-      roughness: 0.3,
-    });
-    const aluminumMat = new THREE.MeshStandardMaterial({
-      color: '#B5BECA',
-      map: textures.aluminumMap,
-      roughnessMap: textures.aluminumRoughness,
-      metalness: 0.88,
-      roughness: 0.25,
-    });
-    const coverGlassMat = new THREE.MeshPhysicalMaterial({
-      color: '#0D131D',
-      transparent: true,
-      opacity: 0.14,
-      roughness: 0.05,
-      metalness: 0.05,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      envMapIntensity: 1.85,
-      depthWrite: false,
-    });
-    const switchPlateMat = new THREE.MeshStandardMaterial({
-      color: '#342D26',
-      map: textures.aluminumMap,
-      roughnessMap: textures.aluminumRoughness,
-      metalness: 0.84,
-      roughness: 0.32,
-    });
-    const switchRockerMat = new THREE.MeshStandardMaterial({
-      color: '#242933',
-      metalness: 0.72,
-      roughness: 0.35,
-    });
-    const switchLedMat = new THREE.MeshBasicMaterial({
-      color: '#FFFFFF',
-      toneMapped: false,
-    });
-    const phoneFrameMat = new THREE.MeshStandardMaterial({
-      color: '#2C3340',
-      map: textures.aluminumMap,
-      roughnessMap: textures.aluminumRoughness,
-      metalness: 0.9,
-      roughness: 0.22,
-    });
-    const haloMat = createHaloMaterial();
-
-    return {
-      wallMat,
-      brassRevealMat,
-      aluminumMat,
-      coverGlassMat,
-      switchPlateMat,
-      switchRockerMat,
-      switchLedMat,
-      phoneFrameMat,
-      haloMat,
-    };
-  }, [textures]);
-
-  // Populate 4-gang designer switch rockers & LED slits (preserved across material swaps)
-  useEffect(() => {
-    const m = new THREE.Matrix4();
-    const offsets: [number, number][] = [
-      [-0.03, 0.03],
-      [0.03, 0.03],
-      [-0.03, -0.03],
-      [0.03, -0.03],
-    ];
-    if (switchRockersRef.current) {
-      offsets.forEach(([x, y], i) => {
-        m.makeTranslation(x, y, 0.009);
-        switchRockersRef.current!.setMatrixAt(i, m);
-      });
-      switchRockersRef.current.instanceMatrix.needsUpdate = true;
+    const prev = latestUiRef.current;
+    const phoneChanged =
+      prev.scenario !== scenario || prev.dimmerLevel !== dimmerLevel || prev.lang !== lang;
+    latestUiRef.current = { scenario, dimmerLevel, lang, rippleUv };
+    panelDirtyRef.current = true;
+    if (phoneChanged) {
+      phoneDirtyRef.current = true;
     }
-    if (switchLedsRef.current) {
-      offsets.forEach(([x, y], i) => {
-        m.makeTranslation(x, y - 0.016, 0.014);
-        switchLedsRef.current!.setMatrixAt(i, m);
-      });
-      switchLedsRef.current.instanceMatrix.needsUpdate = true;
+    if (rootRef.current?.visible) {
+      panelTex.update({ scenario, dimmerLevel, lang, rippleUv });
+      panelDirtyRef.current = false;
+      if (phoneChanged) {
+        phoneTex.update({ scenario, dimmerLevel, lang });
+        phoneDirtyRef.current = false;
+      }
     }
-  }, []);
+  }, [panelTex, phoneTex, scenario, dimmerLevel, lang, rippleUv]);
 
-  // Separate GPU disposal effects matching each resource's exact lifetime
+  // Load photorealistic Blender CAD mimipanel_suite.glb
+  useEffect(() => {
+    let cancelled = false;
+    let loadedGroup: THREE.Group | null = null;
+    const clonedMats: THREE.Material[] = [];
+    const clonedTexs: THREE.Texture[] = [];
+
+    loadDracoGlb('models/mimipanel_suite.glb')
+      .then((group) => {
+        if (cancelled) {
+          disposeObject3D(group);
+          return;
+        }
+
+        loadedGroup = group;
+
+        let foundWallMat: THREE.MeshStandardMaterial | null = null;
+        let foundHaloMat: THREE.MeshStandardMaterial | null = null;
+
+        group.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+
+          if (obj.name === 'MiMiPanel_Screen') {
+            obj.material = panelScreenMat;
+            return;
+          }
+          if (obj.name === 'Phone_Screen') {
+            obj.material = phoneScreenMat;
+            return;
+          }
+
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            if (mat.name === 'Wall_Microcement_Warm' && isStandardMat(mat) && !foundWallMat) {
+              foundWallMat = mat;
+            }
+            if (mat.name === 'MiMiPanel_Halo_Mat' && isStandardMat(mat) && !foundHaloMat) {
+              foundHaloMat = mat;
+            }
+          }
+
+          if (!mats.some((m) => m?.transparent)) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+
+        // Build seamless tiled surround material cloned from Wall_Microcement_Warm
+        let surroundMat: THREE.Material | null = null;
+        if (foundWallMat) {
+          const baseWall = foundWallMat as THREE.MeshStandardMaterial;
+          const cloned = baseWall.clone();
+          const cloneTiled = (src: THREE.Texture | null): THREE.Texture | null => {
+            if (!src) return null;
+            const t = src.clone();
+            t.wrapS = THREE.RepeatWrapping;
+            t.wrapT = THREE.RepeatWrapping;
+            t.needsUpdate = true;
+            clonedTexs.push(t);
+            return t;
+          };
+          cloned.map = cloneTiled(baseWall.map);
+          cloned.normalMap = cloneTiled(baseWall.normalMap);
+          cloned.roughnessMap = cloneTiled(baseWall.roughnessMap);
+          if (cloned.normalScale) {
+            cloned.normalScale = new THREE.Vector2(0.32, 0.32);
+          }
+          cloned.roughness = 0.94;
+          cloned.needsUpdate = true;
+          clonedMats.push(cloned);
+          surroundMat = cloned;
+        }
+
+        const switchKeys: SuiteRigRefs['switchKeys'] = [null, null, null, null];
+        const switchLedMats: SuiteRigRefs['switchLedMats'] = [null, null, null, null];
+
+        for (let i = 0; i < 4; i++) {
+          const keyObj = group.getObjectByName(`Switch_Key_${i}`);
+          if (keyObj) {
+            switchKeys[i] = { obj: keyObj, restZ: keyObj.position.z };
+          }
+          const ledObj = group.getObjectByName(`Switch_Led_${i}`);
+          if (ledObj instanceof THREE.Mesh && !Array.isArray(ledObj.material)) {
+            // Clone material per LED so all 4 keys animate independently
+            const cloned = ledObj.material.clone();
+            clonedMats.push(cloned);
+            ledObj.material = cloned;
+            if (isStandardMat(cloned)) {
+              switchLedMats[i] = cloned;
+            }
+          }
+        }
+
+        rigRef.current = {
+          haloMat: foundHaloMat,
+          switchKeys,
+          switchLedMats,
+        };
+
+        setBackdropMat(surroundMat);
+        setSuiteScene(group);
+        gl.shadowMap.needsUpdate = true;
+        window.dispatchEvent(
+          new CustomEvent('mmsmart:glb-loaded', { detail: { name: 'mimipanel_suite.glb' } }),
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('[MiMiPanelAct] Failed to load models/mimipanel_suite.glb:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      rigRef.current = {
+        haloMat: null,
+        switchKeys: [null, null, null, null],
+        switchLedMats: [null, null, null, null],
+      };
+      if (loadedGroup) {
+        // Detach shared screen materials before disposeObject3D
+        const pScreen = loadedGroup.getObjectByName('MiMiPanel_Screen');
+        if (pScreen instanceof THREE.Mesh && pScreen.material === panelScreenMat) {
+          pScreen.material = new THREE.MeshBasicMaterial();
+        }
+        const phScreen = loadedGroup.getObjectByName('Phone_Screen');
+        if (phScreen instanceof THREE.Mesh && phScreen.material === phoneScreenMat) {
+          phScreen.material = new THREE.MeshBasicMaterial();
+        }
+        disposeObject3D(loadedGroup);
+      }
+      for (const m of clonedMats) m.dispose();
+      for (const t of clonedTexs) t.dispose();
+      setBackdropMat(null);
+      setSuiteScene(null);
+    };
+  }, [gl, panelScreenMat, phoneScreenMat]);
+
+  // Dispose shared CanvasTextures & materials on unmount
   useEffect(() => {
     return () => {
+      panelScreenMat.dispose();
+      phoneScreenMat.dispose();
       panelTex.dispose();
       phoneTex.dispose();
     };
-  }, [panelTex, phoneTex]);
+  }, [panelScreenMat, phoneScreenMat, panelTex, phoneTex]);
 
-  useEffect(() => {
-    return () => {
-      geometries.frameGeom.dispose();
-      geometries.phoneBodyGeom.dispose();
-      geometries.rockerGeom.dispose();
-      geometries.ledSlitGeom.dispose();
-    };
-  }, [geometries]);
-
-  useEffect(() => {
-    return () => {
-      Object.values(materials).forEach((m) => m.dispose());
-    };
-  }, [materials]);
-
-  // Timer & cursor cleanup on unmount
+  // Cleanup timer & cursor on unmount
   useEffect(() => {
     return () => {
       if (rippleTimerRef.current !== null) {
         window.clearTimeout(rippleTimerRef.current);
       }
-      document.body.style.cursor = 'auto';
+      if (hoveredRef.current) {
+        document.body.style.cursor = 'auto';
+        hoveredRef.current = false;
+      }
     };
   }, []);
 
@@ -325,190 +376,196 @@ export function MiMiPanelAct({
     }, 380);
   }, []);
 
-  const handleScreenPointerMove = useCallback((e: ThreeEvent<PointerEvent>) => {
-    e.stopPropagation();
-    if (!e.uv) return;
-    const hit = hitTestMiMiPanel(e.uv.x, e.uv.y);
-    document.body.style.cursor = hit ? 'pointer' : 'auto';
-  }, []);
-
-  const handleScreenPointerOut = useCallback(() => {
-    document.body.style.cursor = 'auto';
-  }, []);
-
-  const handleScreenClick = useCallback(
-    (e: ThreeEvent<MouseEvent>) => {
+  const handlePointerMove = useCallback((e: ThreeEvent<PointerEvent>) => {
+    const name = e.object.name;
+    if (name === 'MiMiPanel_Screen' && e.uv) {
       e.stopPropagation();
-      if (!e.uv) return;
       const hit = hitTestMiMiPanel(e.uv.x, e.uv.y);
-      if (!hit) return;
-      triggerRipple(e.uv.x, e.uv.y);
-      if (hit.kind === 'scenario') {
-        worldStore.setScenario(hit.id);
-      } else {
-        worldStore.setDimmerLevel(hit.level);
+      const wantPointer = Boolean(hit);
+      if (hoveredRef.current !== wantPointer) {
+        document.body.style.cursor = wantPointer ? 'pointer' : 'auto';
+        hoveredRef.current = wantPointer;
+      }
+      return;
+    }
+
+    const keyIdx = parseSwitchKeyIndex(name);
+    if (keyIdx >= 0) {
+      e.stopPropagation();
+      if (!hoveredRef.current) {
+        document.body.style.cursor = 'pointer';
+        hoveredRef.current = true;
+      }
+      return;
+    }
+
+    if (hoveredRef.current) {
+      document.body.style.cursor = 'auto';
+      hoveredRef.current = false;
+    }
+  }, []);
+
+  const handlePointerOut = useCallback(() => {
+    if (hoveredRef.current) {
+      document.body.style.cursor = 'auto';
+      hoveredRef.current = false;
+    }
+  }, []);
+
+  const handleClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      const name = e.object.name;
+      if (name === 'MiMiPanel_Screen' && e.uv) {
+        e.stopPropagation();
+        const hit = hitTestMiMiPanel(e.uv.x, e.uv.y);
+        if (!hit) return;
+        triggerRipple(e.uv.x, e.uv.y);
+        if (hit.kind === 'scenario') {
+          worldStore.setScenario(hit.id);
+        } else {
+          worldStore.setDimmerLevel(hit.level);
+        }
+        return;
+      }
+
+      const keyIdx = parseSwitchKeyIndex(name);
+      if (keyIdx >= 0) {
+        e.stopPropagation();
+        keyPressRef.current[keyIdx] = 1.0;
+        worldStore.setScenario(SWITCH_KEY_SCENARIOS[keyIdx]);
       }
     },
     [triggerRipple],
   );
 
-  const handleSwitchClick = useCallback((e: ThreeEvent<MouseEvent>) => {
-    e.stopPropagation();
-    const cur = worldStore.getState().scenario;
-    const idx = SCENARIO_ORDER.indexOf(cur);
-    const next = SCENARIO_ORDER[(idx + 1) % SCENARIO_ORDER.length];
-    worldStore.setScenario(next);
-  }, []);
-
   useFrame((state, rawDelta) => {
     if (!rootRef.current || !rootRef.current.visible) return;
+
+    // Flush deferred CanvasTexture redraws the instant Act 4 enters view
+    if (panelDirtyRef.current) {
+      panelTex.update(latestUiRef.current);
+      panelDirtyRef.current = false;
+    }
+    if (phoneDirtyRef.current) {
+      const { scenario: s, dimmerLevel: d, lang: l } = latestUiRef.current;
+      phoneTex.update({ scenario: s, dimmerLevel: d, lang: l });
+      phoneDirtyRef.current = false;
+    }
+
+    const p = scrollProgressRef.current;
+    // Show flush microcement wall surround strictly while villa.glb is culled in Act 4 close-up
+    if (backdropGroupRef.current) {
+      const showBackdrop = p >= 0.595 && p <= 0.685;
+      if (backdropGroupRef.current.visible !== showBackdrop) {
+        backdropGroupRef.current.visible = showBackdrop;
+      }
+    }
 
     const dt = Math.min(rawDelta, 0.05);
     const t = reducedMotion ? 0 : state.clock.elapsedTime;
     const storeState = worldStore.getState();
     const activeScenario = SCENARIOS[storeState.scenario];
     const isLeak = activeScenario.leakActive;
+    const rig = rigRef.current;
 
-    // 1. Rear night-halo color & wall accent light smoothly track active scenario
+    // 1. Rear MiMiPanel_Halo + grazing wall light synced to active scenario & dimmerLevel
     targetHaloColor.set(activeScenario.accentHex);
     if (reducedMotion) {
       haloColorRef.current.copy(targetHaloColor);
     } else {
-      haloColorRef.current.lerp(targetHaloColor, 1 - Math.exp(-5.0 * dt));
+      haloColorRef.current.lerp(targetHaloColor, 1 - Math.exp(-5.5 * dt));
     }
-    materials.haloMat.uniforms.uColor.value.copy(haloColorRef.current);
-    const alarmPulse = isLeak && !reducedMotion ? 0.8 + 0.45 * Math.sin(t * 10.0) : 1.0;
-    materials.haloMat.uniforms.uIntensity.value =
-      (0.55 + 0.55 * storeState.dimmerLevel) * alarmPulse;
+
+    const alarmPulse = isLeak && !reducedMotion ? 0.72 + 0.48 * Math.sin(t * 10.0) : 1.0;
+    const haloIntensity = (1.1 + 1.8 * storeState.dimmerLevel) * alarmPulse;
+
+    if (rig.haloMat) {
+      rig.haloMat.emissive.copy(haloColorRef.current);
+      rig.haloMat.color.copy(haloColorRef.current);
+      rig.haloMat.emissiveIntensity = haloIntensity;
+    }
 
     if (wallLightRef.current) {
       wallLightRef.current.color.copy(haloColorRef.current);
       wallLightRef.current.intensity = (0.75 + 0.65 * storeState.dimmerLevel) * alarmPulse;
     }
 
-    // 2. Designer 4-gang switch LED indicators
-    if (switchLedsRef.current) {
-      const activeIdx = Math.min(3, Math.max(0, SCENARIO_ORDER.indexOf(storeState.scenario)));
-      for (let i = 0; i < 4; i++) {
-        if (isLeak) {
-          const blink = reducedMotion ? 1 : 0.35 + 0.65 * Math.abs(Math.sin(t * 7.0));
-          ledColorTmp.set(PALETTE.alarm500).multiplyScalar(blink * 1.4);
-        } else if (i === activeIdx) {
-          ledColorTmp.set(PALETTE.warm400).multiplyScalar(1.3);
-        } else {
-          ledColorTmp.set('#4E5A6C');
+    // 2. Designer 4-key switch LED indicators & tactile key spring-back
+    const activeKeyIdx = SWITCH_KEY_SCENARIOS.indexOf(storeState.scenario);
+    for (let i = 0; i < 4; i++) {
+      const keyEntry = rig.switchKeys[i];
+      if (keyEntry) {
+        const press = keyPressRef.current[i];
+        if (press > 0.001) {
+          keyPressRef.current[i] = reducedMotion
+            ? 0
+            : THREE.MathUtils.damp(press, 0, 14.0, dt);
+          keyEntry.obj.position.z = keyEntry.restZ - keyPressRef.current[i] * KEY_PRESS_DEPTH;
+        } else if (keyEntry.obj.position.z !== keyEntry.restZ) {
+          keyEntry.obj.position.z = keyEntry.restZ;
         }
-        switchLedsRef.current.setColorAt(i, ledColorTmp);
       }
-      if (switchLedsRef.current.instanceColor) {
-        switchLedsRef.current.instanceColor.needsUpdate = true;
-      }
-    }
 
-    // 3. Gentle levitation of the companion smartphone (frozen when reducedMotion)
-    if (phoneGroupRef.current) {
-      phoneGroupRef.current.position.y = reducedMotion ? -0.09 : -0.09 + Math.sin(t * 1.35) * 0.018;
-      phoneGroupRef.current.rotation.y = reducedMotion ? -0.26 : -0.26 + Math.sin(t * 0.7) * 0.025;
+      const ledMat = rig.switchLedMats[i];
+      if (ledMat) {
+        if (isLeak) {
+          const blink = reducedMotion ? 1 : 0.35 + 0.65 * Math.abs(Math.sin(t * 7.5));
+          ledMat.emissive.copy(ALARM_RED_COLOR);
+          ledMat.color.copy(ALARM_RED_COLOR);
+          ledMat.emissiveIntensity = 3.6 * blink;
+        } else if (i === activeKeyIdx) {
+          ledColorTmp.copy(WARM_ACTIVE_COLOR).lerp(haloColorRef.current, 0.35);
+          ledMat.emissive.copy(ledColorTmp);
+          ledMat.color.copy(ledColorTmp);
+          ledMat.emissiveIntensity = 3.2;
+        } else {
+          ledMat.emissive.copy(STANDBY_LED_COLOR);
+          ledMat.color.copy(STANDBY_LED_COLOR);
+          ledMat.emissiveIntensity = 0.45;
+        }
+      }
     }
   });
 
   return (
-    <group ref={rootRef} position={[4.05, 1.85, 0.0]} name="mimipanel-act">
-      {/* 1. Microcement architectural feature wall */}
-      <mesh position={[0, 0, -0.04]} material={materials.wallMat}>
-        <boxGeometry args={[2.86, 2.04, 0.06]} />
-      </mesh>
+    <group
+      ref={rootRef}
+      position={[MIMIPANEL_MOUNT[0], MIMIPANEL_MOUNT[1], MIMIPANEL_MOUNT[2]]}
+      name="mimipanel-act"
+    >
+      {suiteScene && (
+        <primitive
+          object={suiteScene}
+          onClick={handleClick}
+          onPointerMove={handlePointerMove}
+          onPointerOut={handlePointerOut}
+        />
+      )}
 
-      {/* Subtle architectural brass reveal molding along top edge */}
-      <mesh position={[0, 0.86, -0.006]} material={materials.brassRevealMat}>
-        <boxGeometry args={[2.86, 0.012, 0.012]} />
-      </mesh>
+      {/* Seamless flush warm microcement surround panels strictly while villa is culled in Act 4 [0.595..0.685] */}
+      {backdropMat && (
+        <group
+          ref={backdropGroupRef}
+          position={[0, 0, -0.0005]}
+          visible={false}
+          name="mimipanel-wall-extension"
+        >
+          <mesh geometry={surroundGeoms.left} material={backdropMat} receiveShadow />
+          <mesh geometry={surroundGeoms.right} material={backdropMat} receiveShadow />
+          <mesh geometry={surroundGeoms.top} material={backdropMat} receiveShadow />
+          <mesh geometry={surroundGeoms.bottom} material={backdropMat} receiveShadow />
+        </group>
+      )}
 
       {/* Soft grazing wall PointLight (shadow-free) */}
       <pointLight
         ref={wallLightRef}
-        position={[0, 0.32, 0.72]}
+        position={[0, 0.28, 0.72]}
         intensity={1.1}
         distance={3.8}
         decay={2}
         castShadow={false}
       />
-
-      {/* 2. Wall-mounted MiMiPanel */}
-      <group position={[0, 0, 0]}>
-        {/* Rear ambient contour halo reacting to scenario */}
-        <mesh position={[0, 0, -0.008]} material={materials.haloMat}>
-          <planeGeometry args={[0.78, 0.56]} />
-        </mesh>
-
-        {/* CNC-milled beveled anodized aluminum bezel */}
-        <mesh geometry={geometries.frameGeom} material={materials.aluminumMat} />
-
-        {/* Back housing plate */}
-        <mesh position={[0, 0, 0.004]}>
-          <planeGeometry args={[0.58, 0.39]} />
-          <meshStandardMaterial color="#0A0E15" roughness={0.6} />
-        </mesh>
-
-        {/* Live clickable 3D touchscreen (UV raycast) */}
-        <mesh
-          position={[0, 0, 0.013]}
-          onPointerMove={handleScreenPointerMove}
-          onPointerOut={handleScreenPointerOut}
-          onClick={handleScreenClick}
-        >
-          <planeGeometry args={[0.568, 0.374]} />
-          <meshBasicMaterial map={panelTex.texture} toneMapped={false} />
-        </mesh>
-
-        {/* Single-pass glossy cover glass (no transmission, passes clicks through) */}
-        <mesh
-          position={[0, 0, 0.017]}
-          material={materials.coverGlassMat}
-          raycast={NO_RAYCAST}
-        >
-          <planeGeometry args={[0.578, 0.384]} />
-        </mesh>
-      </group>
-
-      {/* 3. Designer 4-Gang Metallic Wall Switch (left of MiMiPanel) */}
-      <group
-        position={[-0.57, 0, 0.002]}
-        onClick={handleSwitchClick}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          document.body.style.cursor = 'pointer';
-        }}
-        onPointerOut={() => {
-          document.body.style.cursor = 'auto';
-        }}
-      >
-        <mesh material={materials.switchPlateMat}>
-          <boxGeometry args={[0.145, 0.145, 0.012]} />
-        </mesh>
-        <instancedMesh
-          ref={switchRockersRef}
-          args={[geometries.rockerGeom, undefined, 4]}
-          material={materials.switchRockerMat}
-        />
-        <instancedMesh
-          ref={switchLedsRef}
-          args={[geometries.ledSlitGeom, undefined, 4]}
-          material={materials.switchLedMat}
-        />
-      </group>
-
-      {/* 4. Floating Bezelless Smartphone running synchronized MiMiSmart App */}
-      <group ref={phoneGroupRef} position={[0.57, -0.09, 0.28]} rotation={[-0.05, -0.26, 0.025]}>
-        <mesh geometry={geometries.phoneBodyGeom} material={materials.phoneFrameMat} />
-        <mesh position={[0, 0, 0.0072]}>
-          <planeGeometry args={[0.118, 0.254]} />
-          <meshBasicMaterial map={phoneTex.texture} toneMapped={false} />
-        </mesh>
-        <mesh position={[0, 0, 0.0095]} material={materials.coverGlassMat} raycast={NO_RAYCAST}>
-          <planeGeometry args={[0.122, 0.258]} />
-        </mesh>
-      </group>
     </group>
   );
 }

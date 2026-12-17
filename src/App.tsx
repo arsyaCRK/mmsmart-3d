@@ -24,8 +24,8 @@ function AppShell() {
   const reducedMotion = usePrefersReducedMotion();
 
   const inspectMode = useWorldState((s) => s.inspectMode);
-  const activeAct = useWorldState((s) => s.activeAct);
-  const scenario = useWorldState((s) => s.scenario);
+  const isInteractiveAct = useWorldState((s) => s.activeAct === 3 || s.activeAct === 4);
+  const isLeak = useWorldState((s) => s.scenario === 'leak');
 
   const webglSupported = useMemo(() => isWebGLSupported(), []);
 
@@ -116,8 +116,7 @@ function AppShell() {
     };
   }, [inspectMode]);
 
-  const stageInteractive = inspectMode || activeAct === 3 || activeAct === 4;
-  const isLeak = scenario === 'leak';
+  const stageInteractive = inspectMode || isInteractiveAct;
 
   return (
     <div className="relative min-h-screen w-full overflow-x-clip bg-[#070A0F] text-[#F4F7FB]">
@@ -167,7 +166,7 @@ function AppShell() {
       <div
         ref={leakBadgeRef}
         aria-hidden="true"
-        className={`pointer-events-none fixed left-0 top-0 z-10 hidden lg:inline-flex items-center gap-2 rounded-full mm-glass-strong px-3 py-1.5 font-mono text-[11px] opacity-0 shadow-[0_10px_28px_rgba(3,6,12,0.7)] will-change-transform ${
+        className={`pointer-events-none fixed left-0 top-0 z-10 hidden lg:inline-flex items-center gap-2 rounded-full border bg-[rgba(10,14,22,0.88)] px-3 py-1.5 font-mono text-[11px] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_10px_28px_rgba(0,0,0,0.45)] will-change-transform ${
           isLeak ? 'border-[#EF4444]/60' : 'border-[#34D399]/40'
         }`}
       >

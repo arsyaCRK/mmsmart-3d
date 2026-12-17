@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -38,7 +38,7 @@ const SUBSYSTEM_KEYS: readonly SubsystemKey[] = [
   'panel',
 ];
 
-export function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
+export const ConfiguratorPanel = memo(function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
   const { lang, t } = useLanguage();
   const configurator = useWorldState((s) => s.configurator);
 
@@ -184,29 +184,29 @@ export function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
         : null;
 
   return (
-    <div className="pointer-events-auto mm-glass rounded-2xl p-4 sm:p-5 xl:p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_24px_60px_rgba(3,6,12,0.62)] space-y-5">
+    <div className="pointer-events-auto mm-glass rounded-2xl p-4 sm:p-5 space-y-4">
       {/* Header */}
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         <p className="font-mono text-xs font-medium uppercase tracking-[0.12em] text-[#F5C77A]">
           {t.act6.eyebrow}
         </p>
         <h2
           id={headingId}
-          className="font-display text-[clamp(1.45rem,2.1vw,2.05rem)] font-semibold leading-[1.14] tracking-[-0.02em] text-[#F4F7FB]"
+          className="font-display text-[clamp(1.4rem,2vw,1.95rem)] font-semibold leading-[1.14] tracking-[-0.02em] text-[#F4F7FB]"
         >
           {t.act6.heading}
         </h2>
       </div>
 
       {/* Property type segmented control */}
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <span className="block font-mono text-[11px] uppercase tracking-[0.1em] text-[#8FA3BC]">
           {t.act6.propertyLabel}
         </span>
         <div
           role="group"
           aria-label={t.act6.propertyLabel}
-          className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#070A0F]/65 p-1"
+          className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#070A0F]/60 p-1"
         >
           {PROPERTY_TYPES.map((type) => {
             const isActive = configurator.propertyType === type;
@@ -230,7 +230,7 @@ export function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
       </div>
 
       {/* Area range slider */}
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-2">
           <label
             htmlFor="cfg-area-range"
@@ -262,7 +262,7 @@ export function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
       </div>
 
       {/* 6 Subsystems 2x3 toggle grid */}
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-[#8FA3BC]">
             {t.act6.subsystemsLabel}
@@ -319,7 +319,7 @@ export function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
       </div>
 
       {/* Live Estimate & DIN BOM */}
-      <div className="rounded-xl border border-[#F5C77A]/25 bg-[#070A0F]/75 p-3.5 sm:p-4 space-y-3">
+      <div className="rounded-xl border border-[#F5C77A]/25 bg-[#070A0F]/65 p-3 sm:p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-[#8FA3BC]">
             {t.act6.estimateLabel}
@@ -369,7 +369,7 @@ export function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
       </div>
 
       {/* Lead Demo Form or Confirmation */}
-      <div className="border-t border-white/10 pt-4">
+      <div className="border-t border-white/10 pt-3.5">
         {submission ? (
           <div
             role="status"
@@ -554,4 +554,4 @@ export function ConfiguratorPanel({ headingId }: ConfiguratorPanelProps) {
       </div>
     </div>
   );
-}
+});
